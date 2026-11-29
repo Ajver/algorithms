@@ -1,0 +1,207 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{iftex}
+% XeLaTeX/LuaLaTeX need Unicode OpenType fonts: T1 fontenc there drops Polish letters.
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage{lmodern} % Must precede fontenc: the EC fonts may not be installed
+  \usepackage[T1]{fontenc}
+\else
+  \usepackage{fontspec} % Loads Latin Modern (Unicode) by default
+\fi
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{caption}
+
+% Polish hyphenation is optional, so the report also compiles on TeX installations without it.
+\IfFileExists{polish.ldf}{%
+  \usepackage[polish]{babel}%
+}{%
+  \hyphenpenalty=10000
+  \exhyphenpenalty=10000
+  \emergencystretch=3em
+  \renewcommand{\figurename}{Rysunek}
+  \renewcommand{\tablename}{Tabela}
+}
+
+\title{Biosygnały, laboratorium 7--8:\\algorytm RANSAC i~szybkość fazy wolnej oczopląsu}
+\author{Dominik Zawlocki}
+\date{29 listopada 2026}
+
+\begin{document}
+\maketitle
+
+\section{Cel i dane}
+Celem ćwiczenia było zaimplementowanie metody RANSAC dla modelu liniowego, porównanie jej z~metodą najmniejszych kwadratów (OLS) oraz wykorzystanie jej do wyznaczenia szybkości faz wolnych oczopląsu w~zapisach elektronystagmograficznych (ENG). 
+
+Zgodnie z~instrukcją przyjęto $f_s = 500$~Hz i~$K = 400$ jednostek amplitudy na stopień. Proste dopasowywano względem czasu w~sekundach, więc prędkość fazy wolnej wynosi $v = a/K$ [$^\circ$/s].
+
+\section{Implementacja RANSAC}
+Funkcja \texttt{ransac\_line(x, y, residual\_threshold, max\_trials=1000, random\_state=0)} zwraca nachylenie $a$, wyraz wolny $b$ oraz maskę logiczną punktów zgodnych. Realizuje kroki z~instrukcji:
+\begin{enumerate}
+  \item \textbf{Losowanie.} W~każdej z~\texttt{max\_trials} prób losowane są dwa różne indeksy (\texttt{rng.choice(n, 2, replace=False)}). Używany jest lokalny generator \texttt{np.random.default\_rng(random\_state)}, więc wynik jest powtarzalny i~nie zmienia globalnego stanu generatora. Jeżeli wylosowane punkty mają jednakowe $x$, próba jest pomijana instrukcją \texttt{continue}, ale wlicza się do liczby prób.
+  \item \textbf{Hipoteza.} Prosta przez dwa punkty wyznaczana jest funkcją \texttt{np.polyfit(rx, ry, 1)}.
+  \item \textbf{Reszty i~zbiór konsensusu.} Dla wszystkich punktów liczone są reszty pionowe $r_i = y_i - (a x_i + b)$, a~zbiór konsensusu to $C = \{i : |r_i| \le \tau\}$. Dla każdej hipotezy zapisywane są $a$, $b$, liczność $|C|$ oraz $\frac{1}{|C|}\sum_{i \in C} r_i^2$.
+  \item \textbf{Wybór hipotezy.} Tabela prób sortowana jest kolejno malejąco po $|C|$, rosnąco po średnim kwadracie reszt w~$C$ i~rosnąco po numerze próby. Wybierana jest pierwsza pozycja, czyli hipoteza o~największym zbiorze konsensusu, przy remisie ta o~mniejszym błędzie, a~przy pełnym remisie wcześniejsza.
+  \item \textbf{Końcowy OLS.} Prosta dopasowywana jest metodą najmniejszych kwadratów do punktów zbioru $C$ najlepszej hipotezy. Zwracana maska to maska tej hipotezy; po końcowym OLS punkty nie są klasyfikowane ponownie.
+\end{enumerate}
+Ponieważ oba wylosowane punkty leżą na hipotezie, zbiór $C$ nigdy nie jest pusty. Funkcja nie sprawdza jednak danych wejściowych opisanych w~docstringu (np. dodatniego progu, skończonych wartości) i~zakończy się błędem, gdyby wszystkie próby zostały pominięte (np. przy wszystkich $x$ jednakowych).
+
+W~notatniku \texttt{ransac\_vs\_ols.ipynb} sprawdzono też, że OLS wyznaczony przez \texttt{np.linalg.lstsq} i~przez \texttt{np.polyfit} daje te same parametry (różnice rzędu $10^{-15}$). W~dalszej części jako OLS stosowany jest \texttt{np.polyfit}.
+
+Rys.~\ref{fig:hyp} pokazuje pojedynczą hipotezę z~notatnika \texttt{ransac\_playground.ipynb}: prostą przez dwa wylosowane punkty, pas $\pm\tau$ wokół niej i~punkty zbioru konsensusu.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.55\textwidth]{figures/playground_hypothesis.png}
+  \caption{Pojedyncza hipoteza RANSAC dla \texttt{data1} ($\tau = 3$): prosta przez dwa wylosowane punkty (zielone), pas $\pm\tau$ (czerwone linie) i~punkty zbioru konsensusu (pomarańczowe).}
+  \label{fig:hyp}
+\end{figure}
+
+\section{Dane syntetyczne: OLS i RANSAC}
+Dla trzech zbiorów syntetycznych dopasowano proste obiema metodami (RANSAC z~$\tau = 3$, 1000 prób, ziarno 0). Wyniki pokazano na rys.~\ref{fig:synth} i~w~tab.~\ref{tab:synth}.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{figures/ransac_vs_ols.png}
+  \caption{Proste dopasowane metodą RANSAC (czerwona) i~OLS (pomarańczowa) dla zbiorów \texttt{data1}--\texttt{data3} (od lewej).}
+  \label{fig:synth}
+\end{figure}
+
+\begin{table}[ht]
+  \centering
+  \caption{Parametry prostych dla danych syntetycznych i~liczba punktów zgodnych w~RANSAC.}
+  \label{tab:synth}
+  \begin{tabular}{lrrrrr}
+    \toprule
+    Zbiór & $a_{\mathrm{RANSAC}}$ & $b_{\mathrm{RANSAC}}$ & $a_{\mathrm{OLS}}$ & $b_{\mathrm{OLS}}$ & punkty zgodne \\
+    \midrule
+    data1 & 1,600 & 6,52 & 1,535 & 5,71 & 137/180 (76\%) \\
+    data2 & 1,160 & 7,75 & 1,166 & 9,61 & 180/250 (72\%) \\
+    data3 & 25,660 & 11,20 & 6,703 & 14,10 & 72/150 (48\%) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Omówienie.}
+\begin{itemize}
+  \item \textbf{data1:} punkty odstające leżą głównie poniżej wyraźnego trendu, więc prosta OLS jest przesunięta w~dół i~nieco mniej nachylona. Prosta RANSAC przechodzi przez środek gęstego pasa punktów. Różnica jest umiarkowana, bo punktów zgodnych jest około trzech czwartych.
+  \item \textbf{data2:} punkty odstające leżą głównie powyżej trendu i~są rozłożone w~miarę równomiernie wzdłuż osi $x$. Nachylenie prawie się nie zmienia (1,160 wobec 1,166), ale OLS podnosi wyraz wolny o~około 1,9. Odstające obserwacje bez wyraźnej dźwigni przesuwają więc prostą OLS, nie obracając jej.
+  \item \textbf{data3:} punkty odstające tworzą skupisko przy dużych $x$ (około 2--4,5) i~małych $y$. Mają one dużą dźwignię i~obniżają nachylenie OLS prawie czterokrotnie (6,7 wobec 25,7), tak że prosta OLS nie opisuje żadnej z~grup punktów. RANSAC znajduje właściwą prostą, chociaż punkty zgodne stanowią mniej niż połowę danych (48\%). Jest to możliwe, bo punkty odstające nie układają się na jednej prostej i~żadna hipoteza nie zbiera ich w~większy zbiór konsensusu.
+\end{itemize}
+OLS minimalizuje sumę kwadratów reszt wszystkich punktów, więc każda obserwacja odstająca wpływa na wynik, tym silniej, im dalej leży od prostej i~od środka danych. RANSAC dopasowuje OLS tylko do punktów zbioru konsensusu, a~odstające nie wpływają na wynik, dopóki największy zbiór konsensusu tworzą punkty właściwego trendu. Ceną jest konieczność doboru progu $\tau$ w~jednostkach $y$ i~losowość wyniku (ustalona tu przez ziarno).
+
+\section{Analiza sygnałów ENG}
+\subsection{Sygnały}
+Rys.~\ref{fig:eng} pokazuje trzy zapisy ENG. Każdy zaczyna się od około 0,4~s stałego zera (przed początkiem właściwego zapisu). Widoczny jest typowy przebieg piłokształtny: powolny dryf oka w~jedną stronę (faza wolna) przerywany szybkimi skokami powrotnymi (faza szybka). W~ENG1 i~ENG2 faza wolna jest malejąca, a~faza szybka rosnąca, w~ENG3 odwrotnie, czyli oczopląs w~ENG3 ma przeciwny kierunek. Zapis ENG1 jest najbardziej regularny, poza zakłóconym odcinkiem 0,4--0,8~s. W~ENG2 pierwsze około 3~s jest nieregularne, a~później pojawiają się pary szybkich skoków w~górę i~w~dół z~krótkim plateau (np. 5,6--6,1~s i~7,1--7,6~s). W~ENG3 fazy wolne są wyraźnie zakrzywione, a~w~kilku miejscach (np. około 1,5~s, 2,2~s i~5,3~s) występują dodatkowe skoki.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.9\textwidth]{figures/eng_signals.png}
+  \caption{Zapisy ENG1--ENG3 (od góry); oś pozioma: czas [s], oś pionowa: amplituda [j.u.].}
+  \label{fig:eng}
+\end{figure}
+
+\subsection{Wykrywanie faz szybkich i podział na cykle}
+Fazy szybkie wykrywano na podstawie pochodnej sygnału (funkcja \texttt{diff\_th\_mask}):
+\begin{enumerate}
+  \item Sygnał wygładzono filtrem Savitzky'ego--Golaya (okno 15 próbek, czyli 30~ms, wielomian 2.~stopnia), a~następnie tym samym filtrem wyznaczono pochodną $y'$ (w~jednostkach na próbkę).
+  \item Kierunek fazy szybkiej określono jako przeciwny do znaku mediany $y'$: faza wolna trwa większość czasu, więc mediana pochodnej ma znak fazy wolnej. Dla ENG1 i~ENG2 kierunek szybki jest dodatni, dla ENG3 ujemny.
+  \item Pochodną zorientowano tak, by faza szybka była dodatnia, i~wyznaczono próg w~połowie między medianą a~99,5.~percentylem. Próbki z~$|y'|$ powyżej progu oznaczono jako fazę szybką. Progi wyniosły 95,6, 76,3 i~69,7 jednostek na próbkę, czyli około 120, 95 i~87~$^\circ$/s, a~więc kilka razy więcej niż typowa szybkość fazy wolnej.
+\end{enumerate}
+Ponieważ próg dotyczy wartości bezwzględnej, wykrywane są też szybkie skoki w~kierunku fazy wolnej (np. opadające zbocza w~ENG2). Funkcja \texttt{phase\_bounds} dzieli maskę na ciągłe bloki faz szybkich i~wolnych. Kolejne pary (faza wolna, faza szybka) tworzą cykle oczopląsu. Wykryto 19, 37 i~26 bloków faz szybkich odpowiednio w~ENG1, ENG2 i~ENG3. Rys.~\ref{fig:deriv} pokazuje sygnały z~pochodną i~progiem, a~rys.~\ref{fig:phases} wynik podziału.
+
+\begin{figure}[p]
+  \centering
+  \includegraphics[width=0.78\textwidth]{figures/eng_derivative.png}
+  \caption{Sygnały ENG1--ENG3 (niebieski), wygładzona pochodna $y'$ (pomarańczowy) i~próg wykrywania fazy szybkiej (czerwona linia przerywana).}
+  \label{fig:deriv}
+\end{figure}
+
+\begin{figure}[p]
+  \centering
+  \includegraphics[width=0.78\textwidth]{figures/eng_phases.png}
+  \caption{Podział sygnałów ENG1--ENG3 na fazy szybkie (czerwone) i~wolne (niebieskie).}
+  \label{fig:phases}
+\end{figure}
+
+Na rys.~\ref{fig:deriv} piki pochodnej w~fazach szybkich są wyraźnie oddzielone od poziomu fazy wolnej, więc próg leży w~szerokim zakresie bezpiecznych wartości. W~ENG1 fazy szybkie powtarzają się co około 0,31~s (częstotliwość oczopląsu około 3,2~Hz), w~ENG3 w~regularnej części podobnie (0,30--0,37~s). Na rys.~\ref{fig:phases} wszystkie główne skoki zostały oznaczone jako fazy szybkie. W~ENG2 i~ENG3 dodatkowe skoki dają krótkie bloki faz wolnych, które nie są pełnymi fazami wolnymi oczopląsu (np. plateau między skokiem w~górę i~w~dół). Jeden skok nie został wykryty: w~ENG2 około 2,1~s opadające zbocze jest za wolne, by przekroczyć próg.
+
+\subsection{Dopasowanie prostych w fazach wolnych}
+Funkcja \texttt{fit\_slow\_phases} dopasowuje prostą w~każdym bloku fazy wolnej:
+\begin{itemize}
+  \item z~obu końców bloku odcinano po 20~ms (10 próbek), aby usunąć początek i~koniec faz szybkich, które nie przekroczyły progu,
+  \item pomijano bloki krótsze niż 150~ms po przycięciu, co usuwa krótkie odcinki między dodatkowymi skokami i~zakłócony początek ENG1,
+  \item próg $\tau$ wyznaczano automatycznie dla każdego sygnału jako trzykrotność odporną estymatę odchylenia standardowego szumu: $\tau = 3 \cdot 1{,}4826 \cdot \mathrm{MAD}$ różnicy między sygnałem a~jego wersją wygładzoną. Dało to $\tau = 67{,}4$, 39,0 i~35,6 jednostek (0,17, 0,10 i~0,09$^\circ$),
+  \item RANSAC uruchamiano z~500 próbami, równolegle wyznaczano prostą OLS dla tego samego odcinka.
+\end{itemize}
+Pierwszy blok każdego sygnału to stałe zero sprzed początku zapisu (nachylenie $\approx 0$), dlatego pominięto go (\texttt{results[1:]}). W~każdym sygnale pozostało 17 faz wolnych. Dopasowane proste pokazano na rys.~\ref{fig:fits}.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{figures/eng_fits.png}
+  \caption{Proste dopasowane w~fazach wolnych metodą RANSAC (czerwone) i~OLS (niebieskie przerywane) na tle sygnałów ENG1--ENG3.}
+  \label{fig:fits}
+\end{figure}
+
+\paragraph{Interpretacja dopasowań.} W~większości faz wolnych obie proste są prawie równoległe i~dobrze odwzorowują dryf oka, szczególnie w~regularnym ENG1. Różnice pojawiają się tam, gdzie odcinek zawiera fragment innego ruchu:
+\begin{itemize}
+  \item \textbf{ENG1, 5,76--6,05~s:} ostatni odcinek obejmuje koniec fazy wolnej i~powrót sygnału w~górę pod koniec zapisu. OLS daje prawie poziomą prostą ($-0{,}3$~$^\circ$/s), a~RANSAC dopasowuje się do opadającej części ($-20{,}5$~$^\circ$/s), zgodnej z~sąsiednimi cyklami. To najwyraźniejszy przykład przewagi RANSAC na danych ENG.
+  \item \textbf{ENG1, 3,27--3,52~s:} w~fazie wolnej występuje niewielki dodatkowy skok. RANSAC wybiera łagodniejszy fragment ($-6{,}2$~$^\circ$/s, tylko 49\% punktów zgodnych), co daje najmniejszą szybkość w~tym sygnale. Prawdopodobnie zaniża ją w~porównaniu z~rzeczywistym dryfem.
+  \item \textbf{ENG2, 1,98--2,20~s:} odcinek zawiera niewykryty szybki skok w~dół. OLS łączy dryf ze skokiem ($-24{,}4$~$^\circ$/s), a~RANSAC wybiera krótki rosnący fragment po skoku ($+6{,}8$~$^\circ$/s, przeciwny znak). Żadna z~prostych nie opisuje fazy wolnej, a~błąd wynika z~podziału na fazy, a~nie z~samej metody dopasowania. Zgodnie z~uwagą w~instrukcji zgodność z~prostą nie dowodzi, że punkty należą do fazy wolnej.
+  \item \textbf{ENG2 i~ENG3, fazy zakrzywione:} faza wolna nie jest liniowa: szybkość jest największa tuż po fazie szybkiej i~maleje w~trakcie fazy. OLS uśrednia cały odcinek razem z~początkową, najszybszą częścią, a~RANSAC wybiera najdłuższy w~przybliżeniu liniowy fragment. Dlatego w~ENG2 szybkości OLS są zwykle większe co do wartości bezwzględnej.
+\end{itemize}
+Odsetek punktów zgodnych wynosi przeważnie 40--70\% (w~ENG1 do 88\%). Próg $\tau$ odpowiada szumowi wysokiej częstotliwości (około 0,1--0,17$^\circ$), a~zakrzywienie faz wolnych i~wolniejsze fluktuacje sygnału są większe. Model liniowy opisuje więc dokładnie tylko część każdej fazy, a~wynik zależy od tego, który fragment zbierze największy zbiór konsensusu.
+
+\subsection{Statystyki szybkości fazy wolnej}
+\begin{table}[ht]
+  \centering
+  \caption{Szybkość fazy wolnej (17 faz w~każdym sygnale), średnia $\pm$ odchylenie standardowe (z~poprawką $n-1$) i~mediana, w~$^\circ$/s.}
+  \label{tab:eng}
+  \begin{tabular}{lrrrrr}
+    \toprule
+    Sygnał & $\tau$ [j.u.] & $v_{\mathrm{RANSAC}}$ & mediana & $|v|_{\mathrm{RANSAC}}$ & $v_{\mathrm{OLS}}$ \\
+    \midrule
+    ENG1 & 67,4 & $-18{,}52 \pm 4{,}97$ & $-19{,}50$ & $18{,}52 \pm 4{,}97$ & $-18{,}52 \pm 5{,}77$ \\
+    ENG2 & 39,0 & $-10{,}14 \pm 5{,}63$ & $-9{,}54$ & $10{,}94 \pm 3{,}72$ & $-14{,}34 \pm 6{,}11$ \\
+    ENG3 & 35,6 & $13{,}68 \pm 3{,}46$ & $15{,}37$ & $13{,}68 \pm 3{,}46$ & $13{,}84 \pm 3{,}83$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Wyniki zebrano w~tab.~\ref{tab:eng}. Znak oznacza kierunek ruchu oka w~fazie wolnej: w~ENG1 i~ENG2 jest ujemny, w~ENG3 dodatni. Szybkość fazy wolnej jest największa w~ENG1 (około 18,5~$^\circ$/s), w~ENG3 wynosi około 13,7~$^\circ$/s, a~w~ENG2 około 10--11~$^\circ$/s.
+
+\begin{itemize}
+  \item W~ENG1 i~ENG3 średnie obu metod są prawie równe (w~ENG1 identyczne do 0,01~$^\circ$/s, co jest zbiegiem okoliczności: różnice w~poszczególnych cyklach się znoszą). RANSAC daje jednak mniejsze odchylenie standardowe, bo nie reaguje na pojedyncze zaburzone odcinki (np. ostatni odcinek ENG1).
+  \item W~ENG2 różnica jest duża ($-10{,}1$ wobec $-14{,}3$~$^\circ$/s). Wynika z~zakrzywienia faz wolnych opisanego wyżej oraz z~nieregularnej pierwszej części zapisu. Dla ENG2 średnia ze znakiem ($-10{,}14$) różni się od średniej $|v|$ (10,94), bo jeden odcinek (1,98--2,20~s) ma znak dodatni. Po jego odrzuceniu (16 faz) $v_{\mathrm{RANSAC}} = -11{,}20 \pm 3{,}68$~$^\circ$/s, a~$v_{\mathrm{OLS}} = -13{,}72 \pm 5{,}72$~$^\circ$/s. Odchylenie standardowe RANSAC spada wtedy wyraźnie, a~OLS prawie się nie zmienia.
+  \item Odchylenie standardowe 3,5--5~$^\circ$/s, czyli 25--35\% średniej, wynika zarówno z~rzeczywistej zmienności szybkości w~czasie (rys.~\ref{fig:vel}), jak i~z~błędów pojedynczych dopasowań.
+\end{itemize}
+
+\subsection{Szybkość fazy wolnej w funkcji czasu}
+Rys.~\ref{fig:vel} pokazuje szybkość fazy wolnej wyznaczoną metodą RANSAC w~kolejnych cyklach, umieszczoną w~chwili środka analizowanego odcinka.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.85\textwidth]{figures/eng_velocity.png}
+  \caption{Szybkość fazy wolnej (RANSAC) w~kolejnych cyklach oczopląsu dla ENG1--ENG3.}
+  \label{fig:vel}
+\end{figure}
+
+\begin{itemize}
+  \item \textbf{ENG1:} szybkość rośnie od około 16--18~$^\circ$/s do maksimum około 26~$^\circ$/s przy 2,2~s, a~następnie spada do około 6--11~$^\circ$/s w~okolicy 3,4--3,7~s. Wartość $-6{,}2$~$^\circ$/s jest najpewniej częściowo artefaktem dodatkowego skoku w~tej fazie. Później szybkość wraca do około 17--23~$^\circ$/s. Poza tym spadkiem szybkość jest stosunkowo stała.
+  \item \textbf{ENG2:} w~pierwszych 3~s wartości są niewielkie i~nieregularne (6--10~$^\circ$/s), z~jednym błędnym punktem dodatnim przy 2,1~s. Między 3 a~5,3~s szybkość rośnie do 13--18~$^\circ$/s, a~pod koniec zapisu spada do 7--14~$^\circ$/s. Przerwy w~wykresie (5,6--6,1~s i~6,9--7,7~s) odpowiadają odcinkom z~dodatkowymi skokami, w~których faza wolna była za krótka do analizy.
+  \item \textbf{ENG3:} do około 3,5~s szybkość jest bardzo stabilna (15--19~$^\circ$/s), następnie spada do 8--12~$^\circ$/s w~przedziale 3,7--6~s, a~w~ostatnich cyklach znów rośnie do 13--18~$^\circ$/s.
+\end{itemize}
+We wszystkich zapisach szybkość fazy wolnej zmienia się w~czasie o~kilka do kilkunastu $^\circ$/s w~skali kilku sekund. Średnia i~odchylenie standardowe z~tab.~\ref{tab:eng} opisują więc przebieg niestacjonarny. Zapisy są zbyt krótkie (6--8~s, 17 cykli), by ocenić, czy zmiany te są trendem (np. wygaszaniem oczopląsu), czy fluktuacją.
+
+\section{Wnioski}
+\begin{itemize}
+  \item RANSAC, w~przeciwieństwie do OLS, daje poprawną prostą także wtedy, gdy punkty odstające mają dużą dźwignię (data3), oraz gdy punkty zgodne stanowią mniej niż połowę danych. Gdy punkty odstające są rozłożone symetrycznie lub bez dźwigni, obie metody dają zbliżone nachylenie.
+  \item Fazy szybkie oczopląsu można niezawodnie wykryć progiem na wygładzonej pochodnej sygnału. Wykryte zostały wszystkie główne fazy szybkie, z~wyjątkiem jednego wolniejszego skoku w~ENG2.
+  \item Średnie szybkości fazy wolnej (RANSAC) wynoszą $-18{,}5 \pm 5{,}0$~$^\circ$/s (ENG1), $-10{,}1 \pm 5{,}6$~$^\circ$/s (ENG2) i~$13{,}7 \pm 3{,}5$~$^\circ$/s (ENG3). Oczopląs w~ENG3 ma przeciwny kierunek niż w~ENG1 i~ENG2.
+  \item W~sygnale ENG zaletą RANSAC jest głównie odporność na fragmenty innych ruchów w~analizowanym odcinku, co zmniejsza odchylenie standardowe szybkości. Wynik zależy jednak od poprawnego podziału na fazy: gdy faza szybka nie zostanie wykryta (ENG2, 2,1~s), RANSAC może wybrać fragment niebędący fazą wolną.
+  \item Fazy wolne są zakrzywione, więc model liniowy jest przybliżeniem, a~,,szybkość fazy wolnej'' zależy od metody: OLS uśrednia cały odcinek, a~RANSAC opisuje dominujący liniowy fragment. Dokładniejszy opis wymagałby np. dopasowania w~stałym oknie czasowym na początku fazy wolnej lub modelu wykładniczego.
+\end{itemize}
+
+\end{document}
