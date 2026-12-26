@@ -12,3 +12,6 @@ lightning_logs/
 __pycache__
 
 *.pdf
+
+C/*/build/
+
