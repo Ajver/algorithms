@@ -1,0 +1,288 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{iftex}
+% XeLaTeX/LuaLaTeX need Unicode OpenType fonts: T1 fontenc there drops Polish letters.
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage{lmodern} % Must precede fontenc: the EC fonts may not be installed
+  \usepackage[T1]{fontenc}
+\else
+  \usepackage{fontspec} % Loads Latin Modern (Unicode) by default
+\fi
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage[section]{placeins} % Keeps figures and tables within their sections
+
+% Polish hyphenation is optional, so the report also compiles on TeX installations without it.
+\IfFileExists{polish.ldf}{%
+  \usepackage[polish]{babel}%
+}{%
+  \hyphenpenalty=10000
+  \exhyphenpenalty=10000
+  \emergencystretch=3em
+  \renewcommand{\figurename}{Rysunek}
+  \renewcommand{\tablename}{Tabela}
+}
+
+\title{Analiza sygnału ABR, część 1:\\dyskretna i~stacjonarna transformacja falkowa}
+\author{Dominik Zawlocki}
+\date{31 grudnia 2026}
+
+\begin{document}
+\maketitle
+
+\section{Cel i dane}
+Celem ćwiczenia było porównanie analizy częstotliwościowej (DFT) z~dyskretną i~stacjonarną transformacją falkową (DWT i~SWT) na sygnałach syntetycznych oraz zbadanie dwóch zastosowań falek: usuwania trendów wielomianowych i~odszumiania. Sygnały pochodzą z~pliku \texttt{dane\_falkowe.npz}:
+\begin{itemize}
+  \item \texttt{x\_haar}: 8 próbek do ręcznej implementacji transformacji Haara,
+  \item \texttt{x}: trzy pakiety sinusoidalne, $N = 3072$ próbki, $f_s = 1024$~Hz (3~s),
+  \item \texttt{x\_impuls}: 32 próbki, impuls o~wartości 1 w~próbkach 12 i~13,
+  \item \texttt{wielomiany}: sygnały $1, t, t^2, t^3$ dla $t \in [-1, 1]$, po 256 próbek,
+  \item \texttt{x\_clean}, \texttt{x\_noisy}: sygnał z~trzema pikami bez szumu i~z~szumem, po 1024 próbki.
+\end{itemize}
+Obliczenia wykonano w~notatniku \texttt{wavelet-transform.ipynb} z~użyciem bibliotek NumPy i~PyWavelets.
+
+\section{Jednopoziomowa transformacja Haara}
+\subsection{Implementacja}
+Współczynniki aproksymacji i~detali wyznaczono ze wzorów z~instrukcji:
+\begin{equation}
+  c_A[k] = \frac{x[2k] + x[2k+1]}{\sqrt{2}}, \qquad
+  c_D[k] = \frac{x[2k] - x[2k+1]}{\sqrt{2}}.
+\end{equation}
+Dodanie i~odjęcie obu równań daje transformację odwrotną:
+\begin{equation}
+  x[2k] = \frac{c_A[k] + c_D[k]}{\sqrt{2}}, \qquad
+  x[2k+1] = \frac{c_A[k] - c_D[k]}{\sqrt{2}}.
+\end{equation}
+
+\subsection{Wyniki}
+Dla $x = [4, 4, 8, 2, 6, 6, 2, 8]$ otrzymano $c_A \approx [5{,}66;\ 7{,}07;\ 8{,}49;\ 7{,}07]$ i~$c_D \approx [0;\ 4{,}24;\ 0;\ -4{,}24]$ (rys.~\ref{fig:haar}). Detale są niezerowe tylko tam, gdzie próbki w~parze się różnią. Współczynniki są zgodne z~wynikiem \texttt{pywt.dwt} dla falki \texttt{db1}, a~największy błąd rekonstrukcji wynosi $8{,}9 \cdot 10^{-16}$, czyli mieści się w~precyzji numerycznej.
+
+Energia sygnału jest zachowana:
+\begin{equation}
+  \sum_n x^2[n] = 240 = \underbrace{204}_{\sum c_A^2} + \underbrace{36}_{\sum c_D^2}.
+\end{equation}
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=\textwidth]{figures/haar_coeffs.png}
+  \caption{Sygnał \texttt{x\_haar} oraz jego współczynniki aproksymacji i~detali.}
+  \label{fig:haar}
+\end{figure}
+
+Po wyzerowaniu detali (rys.~\ref{fig:haar-nod}) każda para próbek zostaje zastąpiona swoją średnią: pary $(8, 2)$ i~$(2, 8)$ dają $(5, 5)$, więc informacja o~kolejności i~różnicy próbek znika. Pary o~równych próbkach pozostają bez zmian. Energia błędu wynosi 36, czyli dokładnie tyle, ile energia usuniętych detali.
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=0.9\textwidth]{figures/haar_no_details.png}
+  \caption{Rekonstrukcja \texttt{x\_haar} po wyzerowaniu detali.}
+  \label{fig:haar-nod}
+\end{figure}
+
+\paragraph{Dlaczego decymacja nie powoduje utraty informacji?}
+Każda para $(x[2k], x[2k+1])$ przechodzi w~parę $(c_A[k], c_D[k])$ przez ortogonalną, a~więc odwracalną macierz $2 \times 2$. Z~$N$ próbek powstaje $N/2 + N/2 = N$ niezależnych współczynników, czyli tyle, ile potrzeba do odtworzenia sygnału. Wartości pominięte przy decymacji były nadmiarowe. Każda gałąź osobno zawiera aliasing, ale przy syntezie składniki aliasingowe obu gałęzi się znoszą. Warunkiem jest zachowanie obu zestawów współczynników.
+
+\section{Widmo DFT i przesunięcie cykliczne}
+Dla sygnału \texttt{x} i~jego wersji przesuniętej cyklicznie o~$N/2 = 1536$ próbek (rys.~\ref{fig:shift}) wyznaczono jednostronne widma amplitudowe $2|X[k]|/N$ (rys.~\ref{fig:spectra}).
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=\textwidth]{figures/signals_shift.png}
+  \caption{Sygnał \texttt{x} przed przesunięciem cyklicznym o~$N/2$ próbek i~po nim.}
+  \label{fig:shift}
+\end{figure}
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=\textwidth]{figures/spectra.png}
+  \caption{Widma amplitudowe obu sygnałów. Przebiegi się pokrywają.}
+  \label{fig:spectra}
+\end{figure}
+
+Dominujące częstotliwości to \textbf{12, 44 i~176~Hz}. Każdy pik ma wysokość około 0,167, choć pakiety osiągają amplitudę 1: każdy trwa tylko jedną trzecią zapisu i~ma łagodnie narastającą i~opadającą obwiednię, a~DFT uśrednia go po całym sygnale.
+
+Na podstawie modułu DFT \textbf{nie można rozróżnić} obu sygnałów. Moduły widm różnią się najwyżej o~$2{,}8 \cdot 10^{-17}$, mimo że same sygnały różnią się w~niektórych próbkach o~około 1. Przesunięcie cykliczne o~$m$ próbek zmienia tylko fazę widma:
+\begin{equation}
+  x[(n - m) \bmod N] \;\longleftrightarrow\; X[k]\, e^{-j 2\pi k m / N},
+\end{equation}
+a~dla $m = N/2$ czynnik ten wynosi $(-1)^k$. Położenie pakietów w~czasie jest zapisane w~fazie. Moduł mówi, jakie częstotliwości występują w~sygnale, ale nie mówi, kiedy.
+
+\section{Pięciopoziomowa DWT}
+Sygnał \texttt{x} rozłożono falką \texttt{db8} w~trybie \texttt{periodization}. Każdy poziom dzieli pasmo aproksymacji na połowy i~dwukrotnie zmniejsza liczbę próbek, więc detale $D_j$ obejmują nominalnie pasmo $[f_s/2^{j+1},\, f_s/2^j]$ i~mają $N/2^j$ współczynników, a~aproksymacja $A_5$ obejmuje pasmo $[0,\, f_s/2^6]$. Wyznaczone wartości zebrano w~tab.~\ref{tab:bands}. Liczby współczynników zgadzają się z~wynikiem \texttt{pywt.wavedec}, a~ich suma jest równa $N = 3072$.
+
+\begin{table}[!ht]
+  \centering
+  \caption{Podpasma pięciopoziomowej DWT sygnału \texttt{x}.}
+  \label{tab:bands}
+  \begin{tabular}{lrrrl}
+    \toprule
+    Podpasmo & zakres [Hz] & współczynniki & energia [\%] & główna składowa \\
+    \midrule
+    $A_5$ & 0--16 & 96 & 31,2 & pakiet 12~Hz \\
+    $D_5$ & 16--32 & 96 & 2,4 & -- \\
+    $D_4$ & 32--64 & 192 & 32,3 & pakiet 44~Hz \\
+    $D_3$ & 64--128 & 384 & 1,1 & -- \\
+    $D_2$ & 128--256 & 768 & 32,3 & pakiet 176~Hz \\
+    $D_1$ & 256--512 & 1536 & 0,8 & -- \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Każde podpasmo zrekonstruowano osobno, zerując pozostałe współczynniki przed transformacją odwrotną (rys.~\ref{fig:comps}). Suma sześciu składowych odtwarza sygnał z~błędem nie większym niż $1{,}3 \cdot 10^{-15}$, co wynika z~liniowości transformacji odwrotnej.
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=0.8\textwidth]{figures/dwt_components.png}
+  \caption{Sygnał \texttt{x} i~jego składowe zrekonstruowane z~pojedynczych podpasm DWT (\texttt{db8}).}
+  \label{fig:comps}
+\end{figure}
+
+Każdy pakiet trafia głównie do jednego podpasma i~zachowuje swoje położenie w~czasie. DWT pokazuje więc zarówno zakres częstotliwości, jak i~chwilę wystąpienia składowej, czego nie daje moduł DFT. Rozdzielczość częstotliwościowa jest jednak mniejsza: wiadomo tylko, że składowa leży w~danym podpaśmie.
+
+Około 4\% energii przypada na $D_5$, $D_3$ i~$D_1$, chociaż żaden pakiet nie leży w~ich nominalnych pasmach. Filtry \texttt{db8} mają skończoną stromość, więc charakterystyki sąsiednich podpasm się nakładają. Największy przeciek występuje w~$D_5$, bo częstotliwość 12~Hz leży blisko granicy 16~Hz. Z~tego samego powodu obwiednie zrekonstruowanych pakietów są lekko zniekształcone.
+
+\section{DWT i SWT a przesunięcie sygnału}
+Sygnał \texttt{x\_impuls} przesunięto cyklicznie o~jedną próbkę i~dla obu wersji wyznaczono detale jednopoziomowej DWT i~SWT z~falką \texttt{db1} (rys.~\ref{fig:impulse}, tab.~\ref{tab:impulse}).
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=\textwidth]{figures/impulse_shift.png}
+  \caption{Sygnał \texttt{x\_impuls} oraz detale DWT i~SWT przed przesunięciem (po lewej) i~po przesunięciu o~jedną próbkę (po prawej).}
+  \label{fig:impulse}
+\end{figure}
+
+\begin{table}[!ht]
+  \centering
+  \caption{Detale DWT i~SWT przed przesunięciem sygnału i~po nim.}
+  \label{tab:impulse}
+  \begin{tabular}{lrcc}
+    \toprule
+    & & \multicolumn{2}{c}{suma kwadratów detali} \\
+    \cmidrule(l){3-4}
+    Metoda & liczba detali & przed & po \\
+    \midrule
+    DWT & 16 & 0 & 1 \\
+    SWT & 32 & 1 & 1 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{DWT:} przed przesunięciem impuls zajmuje próbki 12 i~13, które tworzą jedną parę $(x[2k], x[2k+1])$. Ich różnica jest zerowa, więc wszystkie detale są równe zeru. Po przesunięciu brzegi impulsu wypadają wewnątrz dwóch różnych par i~pojawiają się dwa detale o~wartościach $\pm 1/\sqrt{2}$. Energia całkowita się nie zmienia (wynosi 2), ale inaczej dzieli się między aproksymację i~detale.
+  \item \textbf{SWT:} przesunięcie sygnału powoduje tylko przesunięcie detali o~tę samą liczbę próbek. Ich wartości i~suma kwadratów pozostają bez zmian.
+\end{itemize}
+Przyczyną różnicy jest decymacja. DWT zachowuje co drugi współczynnik, więc wynik zależy od położenia sygnału względem siatki próbek parzystych. SWT nie wykonuje decymacji i~jest niezmiennicza względem przesunięcia, ale kosztem nadmiarowości: detali jest dwa razy więcej. Ma to znaczenie przy lokalizowaniu zdarzeń w~sygnale, np. załamków w~zapisach ABR, bo wynik nie powinien zależeć od przypadkowego położenia zdarzenia względem siatki próbkowania.
+
+\section{Momenty znikające}
+Dla sygnałów $1, t, t^2, t^3$ wykonano DWT z~falkami \texttt{db1}--\texttt{db4} i~wyznaczono największy moduł detali, pomijając po $L$ współczynników na obu końcach ($L$ to długość filtru: 2, 4, 6 i~8). Wyniki zebrano w~tab.~\ref{tab:poly}. Wiersze $D_1$ odpowiadają zarazem transformacji jednopoziomowej, bo pierwszy poziom rozkładu nie zależy od liczby kolejnych poziomów.
+
+\begin{table}[!ht]
+  \centering
+  \caption{Największy moduł detali $\max|D_j|$ dla sygnałów wielomianowych. Zapis $\approx 0$ oznacza wartości poniżej $4 \cdot 10^{-16}$, czyli na poziomie błędów zaokrągleń.}
+  \label{tab:poly}
+  \begin{tabular}{llcccc}
+    \toprule
+    Falka & Poziom & $1$ & $t$ & $t^2$ & $t^3$ \\
+    \midrule
+    \texttt{db1} & $D_1$ & 0 & $5{,}5 \cdot 10^{-3}$ & $1{,}1 \cdot 10^{-2}$ & $1{,}5 \cdot 10^{-2}$ \\
+                 & $D_2$ & 0 & $1{,}6 \cdot 10^{-2}$ & $2{,}9 \cdot 10^{-2}$ & $4{,}0 \cdot 10^{-2}$ \\
+                 & $D_3$ & 0 & $4{,}4 \cdot 10^{-2}$ & $7{,}5 \cdot 10^{-2}$ & $9{,}6 \cdot 10^{-2}$ \\
+    \midrule
+    \texttt{db2} & $D_1$ & $\approx 0$ & $\approx 0$ & $7{,}5 \cdot 10^{-5}$ & $2{,}1 \cdot 10^{-4}$ \\
+                 & $D_2$ & $\approx 0$ & $\approx 0$ & $4{,}3 \cdot 10^{-4}$ & $1{,}2 \cdot 10^{-3}$ \\
+                 & $D_3$ & $\approx 0$ & $\approx 0$ & $2{,}4 \cdot 10^{-3}$ & $5{,}7 \cdot 10^{-3}$ \\
+    \midrule
+    \texttt{db3} & $D_1$ & $\approx 0$ & $\approx 0$ & $\approx 0$ & $1{,}6 \cdot 10^{-6}$ \\
+                 & $D_2$ & $\approx 0$ & $\approx 0$ & $\approx 0$ & $1{,}8 \cdot 10^{-5}$ \\
+                 & $D_3$ & $\approx 0$ & $\approx 0$ & $\approx 0$ & $2{,}1 \cdot 10^{-4}$ \\
+    \midrule
+    \texttt{db4} & $D_1$--$D_3$ & $\approx 0$ & $\approx 0$ & $\approx 0$ & $\approx 0$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Falka \texttt{dbM} ma $M$ momentów znikających:
+\begin{equation}
+  \int t^p\, \psi(t)\, dt = 0, \qquad p = 0, 1, \dots, M-1,
+\end{equation}
+więc jej detale zerują się dla wielomianów stopnia co najwyżej $M - 1$. Tabela to potwierdza: \texttt{db1} usuwa tylko stałą, \texttt{db2} także trend liniowy, \texttt{db3} kwadratowy, a~\texttt{db4} sześcienny.
+
+\paragraph{Wpływ liczby poziomów.}
+Zwiększenie liczby poziomów \textbf{nie eliminuje} trendów wyższego stopnia. Na każdym poziomie działa ta sama falka z~tą samą liczbą momentów znikających, a~aproksymacja wielomianu pozostaje wielomianem tego samego stopnia. Niezerowe detale rosną wręcz z~poziomem. Dla najniższego nieusuniętego stopnia $p = M$ rosną około $2^{M + 1/2}$ razy na poziom: 2,8 raza dla \texttt{db1} i~$t$, 5,7 raza dla \texttt{db2} i~$t^2$ oraz 11,3 raza dla \texttt{db3} i~$t^3$. Do usunięcia trendu wyższego stopnia z~detali potrzebna jest falka o~większej liczbie momentów znikających.
+
+\section{Odszumianie przez progowanie}
+\subsection{Metoda}
+Zaimplementowano progowanie twarde i~miękkie:
+\begin{equation}
+  T_H(w) = \begin{cases} w, & |w| \ge \lambda, \\ 0, & |w| < \lambda, \end{cases}
+  \qquad
+  T_S(w) = \operatorname{sign}(w)\, \max(|w| - \lambda,\, 0).
+\end{equation}
+Sygnał \texttt{x\_noisy} rozłożono czteropoziomową DWT (\texttt{sym4}, \texttt{periodization}), progowano wyłącznie detale i~zrekonstruowano sygnał. Dla każdego wariantu wyznaczono RMSE względem \texttt{x\_clean}, odchylenie standardowe w~odcinkach bez pików ($|x_{\mathrm{clean}}| < 10^{-3}$) jako miarę pozostałego szumu oraz maksimum w~oknie $\pm 20$ próbek wokół każdego piku.
+
+\subsection{Wyniki}
+Wyniki pokazano na rys.~\ref{fig:denoise} i~\ref{fig:rmse} oraz w~tab.~\ref{tab:denoise}.
+
+\begin{table}[!ht]
+  \centering
+  \caption{Wyniki odszumiania. Kolumna ,,detale'' podaje liczbę detali (z~960) o~module nie mniejszym niż $\lambda$.}
+  \label{tab:denoise}
+  \begin{tabular}{llrrrrrr}
+    \toprule
+    & & & & & \multicolumn{3}{c}{amplituda piku} \\
+    \cmidrule(l){6-8}
+    Sygnał & $\lambda$ & detale & RMSE & szum & 0,23~s & 0,48~s & 0,70~s \\
+    \midrule
+    \texttt{x\_clean} & -- & -- & 0 & 0,000 & 0,700 & 1,000 & 0,500 \\
+    \texttt{x\_noisy} & -- & 960 & 0,246 & 0,240 & 1,283 & 1,537 & 0,799 \\
+    \midrule
+    progowanie twarde & 0,1 & 666 & 0,244 & 0,238 & 1,285 & 1,465 & 0,793 \\
+                      & 0,3 & 227 & 0,207 & 0,198 & 1,290 & 1,465 & 0,752 \\
+                      & 0,6 & 14 & 0,100 & 0,096 & 1,194 & 1,247 & 0,413 \\
+                      & 1,0 & 0 & 0,062 & 0,060 & 0,671 & 1,087 & 0,416 \\
+    \midrule
+    progowanie miękkie & 0,1 & 666 & 0,178 & 0,173 & 1,092 & 1,355 & 0,697 \\
+                       & 0,3 & 227 & 0,093 & 0,090 & 0,927 & 1,145 & 0,561 \\
+                       & 0,6 & 14 & 0,063 & 0,061 & 0,676 & 1,089 & 0,416 \\
+                       & 1,0 & 0 & 0,062 & 0,060 & 0,671 & 1,087 & 0,416 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=0.9\textwidth]{figures/denoising.png}
+  \caption{Wyniki progowania twardego (po lewej) i~miękkiego (po prawej) dla kolejnych wartości $\lambda$.}
+  \label{fig:denoise}
+\end{figure}
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=0.6\textwidth]{figures/rmse_lambda.png}
+  \caption{RMSE względem \texttt{x\_clean} w~funkcji progu $\lambda$.}
+  \label{fig:rmse}
+\end{figure}
+
+\paragraph{Poziom szumu.}
+Szum maleje wraz ze wzrostem $\lambda$, a~przy tym samym progu progowanie miękkie tłumi go co najmniej tak samo dobrze jak twarde. Dla $\lambda = 0{,}3$ RMSE wynosi 0,093 wobec 0,207. Progowanie twarde pozostawia bez zmian współczynniki szumu, które przekroczyły próg, i~dają one ostre artefakty, dobrze widoczne dla $\lambda = 0{,}6$. Progowanie miękkie zmniejsza także te współczynniki o~$\lambda$.
+
+Próg $\lambda = 1{,}0$ przekracza największy detal sygnału zaszumionego (0,774). Zerowane są wtedy wszystkie detale, a~obie metody dają ten sam wynik: samą aproksymację $A_4$ (nominalnie 0--32~Hz).
+
+\paragraph{Amplituda pików.}
+Dla małych $\lambda$ maksima są zawyżone przez nałożony szum. Dla $\lambda = 1{,}0$ piki 0,70 i~0,50 są zaniżone (0,67 i~0,42), a~pik 1,00 zawyżony (1,09). Nie jest to głównie skutek progowania. Piki są szerokie i~prawie w~całości mieszczą się w~$A_4$: największy detal \texttt{x\_clean} wynosi tylko 0,082, a~usunięcie wszystkich detali z~\texttt{x\_clean} daje RMSE równe 0,005. Odchyłki pochodzą przede wszystkim z~szumu zawartego w~$A_4$, którego progowanie detali nie usuwa. Ten sam szum ogranicza od dołu osiągalne RMSE do około 0,06.
+
+\paragraph{Wybór progu.}
+Najmniejsze RMSE (0,062) daje $\lambda = 1{,}0$, a~progowanie miękkie z~$\lambda = 0{,}6$ jest niemal równie dobre (0,063). Tak duży próg sprawdza się dlatego, że sygnał jest wolnozmienny i~detale zawierają prawie wyłącznie szum. Gdyby piki były wąskie, część ich energii trafiłaby do detali i~taki próg wyraźnie by je obniżył.
+
+\section{Wnioski}
+\begin{itemize}
+  \item Transformacja Haara jest ortonormalna: zachowuje energię i~pozwala dokładnie odtworzyć sygnał mimo decymacji, o~ile zachowane są oba zestawy współczynników.
+  \item Moduł DFT dokładnie wskazuje częstotliwości składowych (12, 44 i~176~Hz), ale nie informuje o~ich położeniu w~czasie. DWT lokalizuje składowe w~czasie kosztem rozdzielczości częstotliwościowej, a~granice jej pasm są tylko nominalne.
+  \item DWT nie jest niezmiennicza względem przesunięcia: przesunięcie o~jedną próbkę zmieniło sumę kwadratów detali z~0 na~1. SWT jest niezmiennicza, ale nadmiarowa.
+  \item O~tym, jaki trend wielomianowy zostanie usunięty z~detali, decyduje liczba momentów znikających falki, a~nie liczba poziomów rozkładu.
+  \item Progowanie detali zmniejszyło RMSE około czterokrotnie (z~0,246 do 0,062). Progowanie miękkie jest skuteczniejsze przy małych i~średnich progach, a~resztkowy błąd wynika z~szumu w~aproksymacji.
+\end{itemize}
+
+\end{document}
