@@ -1,0 +1,268 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{iftex}
+% XeLaTeX/LuaLaTeX need Unicode OpenType fonts: T1 fontenc there drops Polish letters.
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage{lmodern} % Must precede fontenc: the EC fonts may not be installed
+  \usepackage[T1]{fontenc}
+\else
+  \usepackage{fontspec} % Loads Latin Modern (Unicode) by default
+\fi
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage[section]{placeins} % Keeps figures and tables within their sections
+
+% Polish hyphenation is optional, so the report also compiles on TeX installations without it.
+\IfFileExists{polish.ldf}{%
+  \usepackage[polish]{babel}%
+}{%
+  \hyphenpenalty=10000
+  \exhyphenpenalty=10000
+  \emergencystretch=3em
+  \renewcommand{\figurename}{Rysunek}
+  \renewcommand{\tablename}{Tabela}
+}
+
+\title{Analiza sygnału ABR, część 2:\\falkowy detektor fali V}
+\author{Dominik Zawlocki}
+\date{31 grudnia 2026}
+
+\begin{document}
+\maketitle
+
+\section{Cel i dane}
+Celem ćwiczenia było zaimplementowanie detektora fali V w~słuchowych potencjałach wywołanych pnia mózgu (ABR), opartego na stacjonarnej transformacji falkowej (SWT). Zbadano wpływ falki i~zestawu detali, rozszerzono detektor o~analizę morfologii fali V i~sprawdzono odporność metod na szum.
+
+Dane obejmują 28 uśrednionych przebiegów ABR z~trzech zbiorów (2, 3 i~4), zarejestrowanych dla natężeń bodźca od 20 do 120~dB. Każdy przebieg ma 1000 próbek przy $f_s = 100$~kHz, czyli oś czasu od 0 do 9,99~ms. Pięć przebiegów o~najniższych natężeniach w~swoich zbiorach nie ma latencji referencyjnej (\texttt{ref = 0}), więc nie można policzyć dla nich błędu. Wszystkie miary wyznaczono dla pozostałych $N = 23$ przebiegów. Zgodnie z~oczekiwaniem latencja referencyjna rośnie, gdy natężenie maleje: w~zbiorze 2 z~5,73~ms (120~dB) do 8,96~ms (30~dB).
+
+Jakość lokalizacji opisują błąd $e_i = |\hat t_i - t_i^{\mathrm{ref}}|$, średni błąd bezwzględny i~odsetek poprawnych lokalizacji:
+\begin{equation}
+  \mathrm{MAE} = \frac{1}{N} \sum_{i=1}^{N} e_i, \qquad
+  H = \frac{100\%}{N} \sum_{i=1}^{N} \mathbf{1}_{\{e_i \le 0{,}3\ \mathrm{ms}\}}.
+\end{equation}
+
+\section{Detektor}
+Funkcja \texttt{detect\_wave\_v(signal, fs, wavelet="haar", scales=(6, 7))} z~pliku \texttt{abr.py} zwraca latencję w~ms i~funkcję detekcyjną $S[n]$ o~długości wejścia. Realizuje kroki z~instrukcji:
+\begin{enumerate}
+  \item \textbf{Dopełnienie.} Poziom dekompozycji to największy numer wybranego detalu, $J = \max \mathcal{J}$. Sygnał dopełniany jest z~prawej strony przez odbicie do wielokrotności $2^J$. Dla badanych zestawów detali daje to zawsze 1024 próbki.
+  \item \textbf{Analiza wielorozdzielcza.} Funkcja \texttt{pywt.mra} z~parametrem \texttt{transform="swt"} rozkłada sygnał na aproksymację $A_J$ i~zrekonstruowane detale $D_J, \dots, D_1$, których suma odtwarza sygnał.
+  \item \textbf{Funkcja detekcyjna.} Wybrane detale są sumowane, a~próbki dopełnienia usuwane:
+  \begin{equation}
+    S[n] = \sum_{j \in \mathcal{J}} D_j[n].
+  \end{equation}
+  \item \textbf{Lokalizacja.} Latencja odpowiada maksimum $S[n]$ w~przedziale 5--9,5~ms (włącznie). Przy remisie wybierana jest pierwsza próbka.
+\end{enumerate}
+Detal $D_j$ zajmuje w~przybliżeniu pasmo $[f_s/2^{j+1},\, f_s/2^j]$. Domyślne detale $D_6$ i~$D_7$ obejmują więc łącznie około \textbf{391--1563~Hz}.
+
+Implementację sprawdzono, porównując $S[n]$ z~niezależną rekonstrukcją za pomocą \texttt{pywt.swt} i~\texttt{pywt.iswt} dla wszystkich 28 przebiegów i~16 konfiguracji z~rozdziału~\ref{sec:grid}. Względne różnice nie przekroczyły $10^{-15}$, a~wyznaczone latencje były identyczne.
+
+\section{Maksimum sygnału i SWT}
+Porównano maksimum oryginalnego sygnału z~maksimum sumy $D_6 + D_7$ (Haar), w~obu przypadkach w~tym samym oknie 5--9,5~ms. SWT zmniejsza MAE ponad czterokrotnie (tab.~\ref{tab:basic}). Poprawnie lokalizuje 22 z~23 przebiegów, a~maksimum sygnału 16.
+
+\begin{table}[!ht]
+  \centering
+  \caption{Lokalizacja fali V bez dodanego szumu.}
+  \label{tab:basic}
+  \begin{tabular}{lrr}
+    \toprule
+    Metoda & MAE [ms] & $H$ [\%] \\
+    \midrule
+    maksimum sygnału & 0,583 & 69,6 \\
+    SWT (Haar, $D_6 + D_7$) & 0,133 & 95,7 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Tab.~\ref{tab:wrong} zawiera wszystkie przebiegi, w~których przynajmniej jedna z~metod przekroczyła błąd 0,3~ms. Maksimum sygnału zawsze zaniża w~nich latencję.
+
+\begin{table}[!ht]
+  \centering
+  \caption{Przebiegi z~błędem większym niż 0,3~ms w~co najmniej jednej metodzie. Błędne latencje pogrubiono.}
+  \label{tab:wrong}
+  \begin{tabular}{rrrrrr}
+    \toprule
+    & & & \multicolumn{3}{c}{latencja [ms]} \\
+    \cmidrule(l){4-6}
+    Przebieg & Zbiór & Natężenie [dB] & referencja & maksimum sygnału & SWT \\
+    \midrule
+    5 & 2 & 70 & 6,69 & \textbf{5,00} & 6,70 \\
+    8 & 2 & 30 & 8,96 & \textbf{7,39} & 8,93 \\
+    14 & 3 & 80 & 6,68 & \textbf{5,00} & 6,74 \\
+    15 & 3 & 70 & 7,07 & \textbf{5,04} & 7,12 \\
+    16 & 3 & 60 & 7,44 & \textbf{5,32} & 7,52 \\
+    17 & 3 & 50 & 7,92 & \textbf{5,87} & 7,82 \\
+    23 & 4 & 90 & 6,72 & \textbf{6,33} & 6,49 \\
+    24 & 4 & 80 & 6,96 & 6,71 & \textbf{8,86} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Przyczynę pokazuje rys.~\ref{fig:components}. Fala V przy 7,44~ms jest wyraźnym lokalnym maksimum, ale leży na opadającym zboczu składowej wolnozmiennej. Największa wartość w~oknie przypada na wcześniejsze wzniesienie przy 5,32~ms. Składowa wolnozmienna pozostaje w~aproksymacji $A_7$, a~drobne zakłócenia w~detalach $D_1$--$D_5$, więc w~sumie $D_6 + D_7$ dominującym maksimum okna staje się fala V. Przewaga nad wcześniejszym maksimum jest jednak niewielka. Problem dotyczy głównie natężeń 80~dB i~niższych, przy których fala V jest słabsza.
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=0.92\textwidth]{figures/swt_components.png}
+  \caption{Przebieg 16 (zbiór 3, 60~dB): sygnał, detale $D_6$ i~$D_7$ oraz ich suma. Amplituda w~jednostkach zapisu.}
+  \label{fig:components}
+\end{figure}
+
+Jedyny duży błąd SWT dotyczy przebiegu 24, w~którym wybrane zostało późniejsze maksimum przy 8,86~ms. Przypadek ten omówiono w~rozdziale~\ref{sec:morph}.
+
+\section{Wybór falki i detali}
+\label{sec:grid}
+Porównano cztery falki i~cztery zestawy detali. Wyniki 16 konfiguracji zebrano w~tab.~\ref{tab:grid}.
+
+\begin{table}[!ht]
+  \centering
+  \caption{MAE [ms] i~$H$ [\%] dla 16 konfiguracji detektora SWT.}
+  \label{tab:grid}
+  \begin{tabular}{lrrrrrrrr}
+    \toprule
+    & \multicolumn{2}{c}{$D_5 + D_6$} & \multicolumn{2}{c}{$D_6 + D_7$} & \multicolumn{2}{c}{$D_7 + D_8$} & \multicolumn{2}{c}{$D_5 + D_6 + D_7$} \\
+    \cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7} \cmidrule(l){8-9}
+    Falka & MAE & $H$ & MAE & $H$ & MAE & $H$ & MAE & $H$ \\
+    \midrule
+    \texttt{haar} & 0,312 & 87,0 & \textbf{0,133} & \textbf{95,7} & 0,563 & 73,9 & 0,206 & 91,3 \\
+    \texttt{db4} & 0,746 & 52,2 & 0,204 & 91,3 & 0,484 & 78,3 & 0,353 & 87,0 \\
+    \texttt{sym4} & 0,746 & 52,2 & 0,204 & 91,3 & 0,484 & 78,3 & 0,353 & 87,0 \\
+    \texttt{coif3} & 0,863 & 39,1 & 0,239 & 87,0 & 0,484 & 78,3 & 0,420 & 82,6 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Najlepsza konfiguracja.}
+Najmniejsze MAE i~największe $H$ daje \textbf{falka Haara z~detalami $D_6 + D_7$}. Ten zestaw detali jest najlepszy dla każdej z~falek, więc wybór pasma nie zależy od falki. W~zestawie $D_5 + D_6$ brakuje niższej części pasma fali V, a~wyższe częstotliwości sprzyjają wyborowi sąsiednich, węższych maksimów. Zestaw $D_7 + D_8$ zawiera wolniejsze składowe, które przesuwają maksimum na sąsiednie oscylacje. Dodanie $D_5$ do $D_6 + D_7$ pogarsza wynik dla każdej falki.
+
+\paragraph{Długość filtru i momenty zanikające.}
+Dłuższe filtry i~większa liczba momentów zanikających nie poprawiają lokalizacji. Dla $D_6 + D_7$ błąd rośnie z~długością filtru (tab.~\ref{tab:wavelets}). Na poziomie 7 falka Haara obejmuje 128 próbek (1,28~ms), co odpowiada skali czasowej fali V. Falka \texttt{db4} ma już 890 próbek, a~\texttt{coif3} 2160, czyli więcej niż cały sygnał. Dłuższe falki lepiej rozdzielają częstotliwości, ale gorzej lokalizują zdarzenia w~czasie, a~ich wyniki silniej zależą od brzegów sygnału. Momenty zanikające tłumią w~detalach trendy wielomianowe, ale wolny trend i~tak trafia głównie do pominiętej aproksymacji. Wyjątkiem jest zestaw $D_7 + D_8$, w~którym dłuższe falki są nieco lepsze od Haara, ale wyniki są tam słabe dla każdej falki.
+
+\begin{table}[!ht]
+  \centering
+  \caption{Właściwości falek i~błąd lokalizacji dla $D_6 + D_7$.}
+  \label{tab:wavelets}
+  \begin{tabular}{lrrrr}
+    \toprule
+    Falka & długość filtru & momenty zanikające & długość na poziomie 7 [próbki] & MAE [ms] \\
+    \midrule
+    \texttt{haar} & 2 & 1 & 128 & 0,133 \\
+    \texttt{db4} & 8 & 4 & 890 & 0,204 \\
+    \texttt{sym4} & 8 & 4 & 890 & 0,204 \\
+    \texttt{coif3} & 18 & 6 & 2160 & 0,239 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Identyczne wyniki \texttt{db4} i \texttt{sym4}.}
+Filtry obu falek mają ten sam moduł charakterystyki częstotliwościowej (różnica rzędu $10^{-12}$), a~różnią się tylko fazą. Zrekonstruowany detal powstaje przez analizę i~syntezę, w~których faza się znosi, więc zależy wyłącznie od modułu. Zgodność wyników jest zatem oczekiwana.
+
+\section{Morfologia fali V}
+\label{sec:morph}
+Po dodatnim maksimum fali V występuje wyraźne minimum. Wykorzystuje to funkcja detekcyjna
+\begin{equation}
+  m[n] = \min_{k \in W_n} S[k], \qquad
+  Q[n] = \max(S[n], 0) \cdot \max(S[n] - m[n], 0),
+\end{equation}
+gdzie $W_n$ obejmuje próbki od $n + a$ do $\min(n + b, M - 1)$, $a = 15$ i~$b = 100$, czyli od 0,15 do 1~ms po próbce $n$. Dla pustego okna przyjęto $Q[n] = 0$. Funkcję $S$ wyznaczono falką Haara dla $D_6 + D_7$, a~latencję z~maksimum $Q[n]$ w~tym samym oknie 5--9,5~ms.
+
+\begin{table}[!ht]
+  \centering
+  \caption{Metoda podstawowa i~metoda z~analizą morfologii.}
+  \label{tab:morph}
+  \begin{tabular}{lrr}
+    \toprule
+    Metoda & MAE [ms] & $H$ [\%] \\
+    \midrule
+    SWT & 0,133 & 95,7 \\
+    SWT + morfologia & 0,054 & 100,0 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Analiza morfologii poprawia obie miary (tab.~\ref{tab:morph}), a~największa zmiana dotyczy przebiegu 24 (rys.~\ref{fig:morph}). Funkcja $S$ ma tam w~oknie trzy maksima o~podobnej wysokości (tab.~\ref{tab:peaks}). Metoda podstawowa wybiera najwyższe, przy 8,86~ms, czyli błędne. Najgłębsze minimum występuje jednak po maksimum przy 6,82~ms i~tam $Q$ jest największa. Latencja zmienia się z~8,86 na 6,84~ms przy referencji 6,96~ms.
+
+\begin{table}[!ht]
+  \centering
+  \caption{Maksima funkcji $S$ w~oknie detekcji dla przebiegu 24.}
+  \label{tab:peaks}
+  \begin{tabular}{rrrr}
+    \toprule
+    $t_n$ [ms] & $S[n]$ & $m[n]$ & $Q[n]$ \\
+    \midrule
+    6,28 & 1,78 & 0,25 & 2,71 \\
+    6,82 & 1,75 & $-1{,}06$ & 4,93 \\
+    8,86 & 2,01 & 0,64 & 2,77 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=0.92\textwidth]{figures/morphology.png}
+  \caption{Przebieg 24 (zbiór 4, 80~dB): sygnał, funkcja $S$ i~funkcja $Q$ z~latencjami obu metod.}
+  \label{fig:morph}
+\end{figure}
+
+Prawie cała poprawa MAE pochodzi z~tego jednego przebiegu. W~trzech innych latencja zmieniła się najwyżej o~0,04~ms, a~w~pozostałych 19 wcale. Wynik potwierdza sens metody, ale nie wystarcza do oceny, jak często pomaga.
+
+\section{Odporność na szum}
+Do każdego z~23 przebiegów dodano po 30 realizacji białego szumu gaussowskiego dla SNR równego $-10$, $-5$, 0, 5, 10 i~20~dB (funkcja \texttt{add\_noise}, lokalne generatory z~ziarna 42). SNR określono względem wariancji dostępnego sygnału. Wszystkie trzy metody analizowały te same zaszumione sygnały, po 690 dla każdego poziomu SNR, a~miary uwzględniają także błędne lokalizacje. Wyniki pokazano w~tab.~\ref{tab:noise} i~na rys.~\ref{fig:noise}.
+
+\begin{table}[!ht]
+  \centering
+  \caption{MAE i~$H$ w~zależności od SNR.}
+  \label{tab:noise}
+  \begin{tabular}{rrrrrrr}
+    \toprule
+    & \multicolumn{3}{c}{MAE [ms]} & \multicolumn{3}{c}{$H$ [\%]} \\
+    \cmidrule(lr){2-4} \cmidrule(l){5-7}
+    SNR [dB] & maksimum & SWT & SWT + morf. & maksimum & SWT & SWT + morf. \\
+    \midrule
+    $-10$ & 0,935 & 0,582 & 0,546 & 34,1 & 67,0 & 70,7 \\
+    $-5$ & 0,751 & 0,395 & 0,354 & 46,1 & 79,6 & 82,0 \\
+    0 & 0,603 & 0,258 & 0,234 & 59,0 & 87,5 & 88,8 \\
+    5 & 0,553 & 0,250 & 0,176 & 67,5 & 88,4 & 91,7 \\
+    10 & 0,517 & 0,148 & 0,117 & 71,0 & 92,9 & 95,2 \\
+    20 & 0,521 & 0,145 & 0,058 & 73,0 & 94,8 & 99,9 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=\textwidth]{figures/noise.png}
+  \caption{MAE (po lewej) i~$H$ (po prawej) w~funkcji SNR dla trzech metod.}
+  \label{fig:noise}
+\end{figure}
+
+\subsection{Różnice między metodami}
+Kolejność metod jest taka sama przy każdym SNR: najlepsza jest SWT z~morfologią, następnie SWT, a~najgorsze jest maksimum sygnału.
+\begin{itemize}
+  \item \textbf{Maksimum sygnału:} MAE nie spada poniżej około 0,52~ms, a~$H$ sięga najwyżej około 73\%. Przy słabym szumie pozostaje błąd systematyczny wywołany składową wolnozmienną. Przy silnym szumie o~wyniku decydują dodatkowo pojedyncze wysokie próbki.
+  \item \textbf{SWT:} widmo szumu białego jest równomierne w~całym paśmie 0--50~kHz, a~$D_6 + D_7$ zajmuje z~niego nominalnie tylko około 2\%, więc większość mocy szumu zostaje usunięta. Nawet przy SNR $= -10$~dB poprawnych jest 67\% lokalizacji, niemal dwa razy więcej niż dla maksimum sygnału.
+  \item \textbf{SWT + morfologia:} przewaga nad samą SWT wynosi 1--5 punktów procentowych $H$. Przy 20~dB różnica pochodzi głównie z~przebiegu 24, w~którym SWT myli się we wszystkich 30 realizacjach.
+\end{itemize}
+Błędy nie rozkładają się równo między przebiegi. Dla SWT najtrudniejsze są przebiegi 8, 16, 23 i~24. Przebieg 8 zarejestrowano przy 30~dB, czyli najniższym natężeniu wśród przebiegów z~referencją. Przy $-10$~dB SWT lokalizuje go poprawnie tylko w~20\% realizacji.
+
+\subsection{Ograniczenia eksperymentu}
+\begin{itemize}
+  \item Dodawany szum jest biały i~stacjonarny. Rzeczywiste zakłócenia ABR (EEG, aktywność mięśni, sieć energetyczna) mają inne widmo i~mogą silniej wchodzić w~pasmo $D_6 + D_7$.
+  \item Wariancja dostępnego sygnału zawiera już szum resztkowy i~składową wolnozmienną, więc rzeczywisty stosunek fali V do szumu jest niższy niż podany SNR.
+  \item Danych jest mało: 23 przebiegi z~trzech zbiorów. Wyniki dla 690 sygnałów na poziom SNR to powtórzenia tych samych przebiegów, a~nie niezależne pomiary.
+  \item Pominięto pięć przebiegów bez latencji referencyjnej, prawdopodobnie najtrudniejszych, więc wyniki mogą być zbyt optymistyczne.
+  \item Falkę i~detale wybrano na tych samych danych, na których oceniano metodę. Jeden przebieg zmienia $H$ o~4,3 punktu procentowego, więc różnice między najlepszymi konfiguracjami to pojedyncze przebiegi.
+  \item Detektor zawsze zwraca latencję, także gdy fali V nie ma. Eksperyment nie ocenia fałszywych wykryć.
+\end{itemize}
+
+\section{Wnioski}
+\begin{itemize}
+  \item Suma zrekonstruowanych detali $D_6 + D_7$ (około 391--1563~Hz) usuwa składową wolnozmienną, która jest główną przyczyną błędów przy szukaniu maksimum w~oryginalnym sygnale. MAE maleje z~0,583 do 0,133~ms, a~$H$ rośnie z~69,6 do 95,7\%.
+  \item Najlepsza z~16 konfiguracji jest najprostsza falka Haara z~$D_6 + D_7$. Zwarty nośnik jest tu ważniejszy niż liczba momentów zanikających.
+  \item Uwzględnienie minimum po fali V poprawia wynik do MAE $= 0{,}054$~ms i~$H = 100\%$, ale na danych bez dodanego szumu o~poprawie decyduje jeden przebieg.
+  \item Metody falkowe są wyraźnie odporniejsze na szum biały niż maksimum sygnału w~całym zakresie SNR od $-10$ do 20~dB.
+  \item Ocena ogólnej skuteczności detektora wymagałaby większego, niezależnego zbioru danych i~szumu o~widmie zbliżonym do rzeczywistego.
+\end{itemize}
+
+\end{document}
