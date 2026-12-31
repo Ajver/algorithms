@@ -13,7 +13,7 @@ def load_abr(directory="."):
         path = Path(directory) / f"{name}.mat"
         if not path.exists():
             # Obsługa nazw oryginalnych pobranych z sufiksem (1).
-            path = Path(directory) / f"{name}(1).mat"
+            path = Path(directory) / f"{name}.mat"
         rows = loadmat(path, simplify_cells=True)[name]
         for row in rows:
             x = np.asarray(row["data"], dtype=float).ravel()
